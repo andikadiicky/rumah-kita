@@ -53,6 +53,7 @@ JWT, cookie, PostgREST, atau konfigurasi Supabase yang sebenarnya.
    transaksi. Jika sudah berhasil, jangan dijalankan ulang; perubahan berikutnya
    harus berupa migrasi baru. Sintaks `ON DELETE SET NULL (recipe_id)` membutuhkan
    PostgreSQL 15+ seperti proyek Supabase modern.
+   Lanjutkan dengan migrasi 003, 004 dan 005 sesuai bagian Cash Flow di bawah.
 4. Di **Authentication → Sign In / Providers → User Signups**, matikan
    **Allow new users to sign up**. Matikan anonymous sign-ins juga. Pada bagian
    provider, aktifkan **Email** untuk login email/password. Tidak ada UI signup.
@@ -150,7 +151,7 @@ di `.env.local` tidak diubah oleh tes otomatis.
 
 ### Verifikasi Supabase development yang masih diperlukan
 
-Gunakan proyek Supabase **development** terpisah, terapkan kedua migrasi,
+Gunakan proyek Supabase **development** terpisah, terapkan seluruh migrasi,
 nonaktifkan signup publik, lalu buat akun pemilik dan akun uji kedua melalui
 Dashboard → Authentication → Users. Isi URL/key development di `.env.local`.
 Masuk sendiri lewat UI dengan akun pertama, buat record disposable bernama unik
@@ -259,7 +260,7 @@ git ls-files -- .env.local
 
 Perintah terakhir harus tidak mengeluarkan nama file. `.env.example` hanya
 berisi dua nama variabel dengan nilai kosong. Pastikan file berikut masuk commit:
-`package.json`, `package-lock.json`, seluruh `src/`, seluruh migrasi SQL (termasuk `003_cash_flow.sql` dan `004_finance_categories_and_tracker.sql`),
+`package.json`, `package-lock.json`, seluruh `src/`, seluruh migrasi SQL (termasuk `003_cash_flow.sql`, `004_finance_categories_and_tracker.sql` dan `005_monthly_finance.sql`),
 `.env.example`, `.gitignore`, konfigurasi Next.js/TypeScript/ESLint/PostCSS,
 dan README. `.env.local`, file `.env` lain, `.vercel/`, private key, serta file
 credential JSON lokal diabaikan. Jangan memakai `git add -f` untuk file rahasia.
@@ -299,7 +300,7 @@ jangan mengimpor `main` lama yang hanya berisi scaffold.
 
 ### 2. Siapkan database Production
 
-Di proyek Supabase **Production**, jalankan migrasi `001`–`004` melalui **SQL Editor**
+Di proyek Supabase **Production**, jalankan migrasi `001`–`005` melalui **SQL Editor**
 sesuai urutan pada bagian Menyiapkan Supabase Free di atas, hanya jika belum
 pernah berhasil diterapkan. Vercel tidak menjalankan migrasi SQL ini otomatis.
 Aktifkan provider Email, nonaktifkan signup publik dan anonymous sign-ins,
@@ -378,7 +379,7 @@ perlu dikonfigurasi jika menambah OAuth, magic link, atau pemulihan password.
 Preview yang membutuhkan login dan data harus diarahkan ke proyek Supabase
 **development/preview** terpisah, bukan database Production:
 
-1. Buat proyek Supabase kedua. Terapkan seluruh migrasi (`001`–`004`) di proyek tersebut dan
+1. Buat proyek Supabase kedua. Terapkan seluruh migrasi (`001`–`005`) di proyek tersebut dan
    buat akun pengujian sendiri; akun dan UUID pengguna tidak otomatis disalin
    dari Production. Nonaktifkan signup publik juga.
 2. Di **Vercel Project → Settings → Environment Variables**, tambahkan nama
@@ -458,184 +459,49 @@ GitHub push, import Vercel, deployment, penerapan SQL Production, pengaturan Sit
 URL live, dan smoke test dua perangkat tetap merupakan langkah dashboard/manual
 di atas, bukan hasil yang sudah diverifikasi live.
 
-## Cash flow dan Debt Tracker
+## Cash Flow dan Debt Tracker
 
-Menu **Keuangan / Cash flow** tersedia di `/cash-flow?month=YYYY-MM`. Fitur ini
-memakai tabel keuangan terpisah pada proyek Supabase yang sama, bukan proyek/database
-berbayar tambahan. Koneksi tetap menggunakan dua environment variable Supabase
-publik yang sudah ada dan sesi pemilik akun.
+### Migrasi Supabase
 
-### Aktifkan database keuangan
+Untuk proyek baru jalankan semua berkas di `supabase/migrations` dari 001 sampai
+005 secara berurutan. Jika sudah sampai 004, cadangkan database dan jalankan
+hanya `005_monthly_finance.sql` satu kali di SQL Editor. Uji dahulu di proyek
+pengembangan. Hentikan input pada aplikasi lama selama migrasi dan deploy versi
+baru setelah transaksi SQL berhasil agar catatan tidak terpisah di dua versi.
 
-1. Commit/deploy kode fitur ini setelah ditinjau.
-2. Pada proyek Supabase yang sesuai (development, Preview, atau Production), buka
-   **SQL Editor → New query**.
-3. Jika migrasi `001_initial.sql`, `002_household_backend.sql`, dan `003_cash_flow.sql`
-   sudah berhasil, **jangan jalankan ulang**. Jalankan seluruh isi
-   `supabase/migrations/004_finance_categories_and_tracker.sql` saja, satu kali.
-4. Untuk proyek kosong, jalankan `001`, `002`, `003`, lalu `004` berurutan. Setiap migrasi
-   memakai transaksi; jika gagal, selesaikan penyebabnya sebelum menjalankan ulang.
-5. Restart aplikasi lokal / redeploy Vercel setelah kode diperbarui. Tidak ada
-   service-role key, variabel database baru, atau signup tambahan yang diperlukan.
+Migrasi mengarsipkan ledger lama di `finance_transactions` dan mempertahankan
+tabel kategori, utang, dan pembayaran. Pemasukan paid dijumlahkan per orang
+dan bulan di `finance_monthly_income`. Pengeluaran paid dan pending menjadi
+kewajiban di `finance_monthly_spending`. Saldo awal, transfer, pembatalan,
+dan pemasukan pending hanya ada di arsip. Tidak ada sinkronisasi lanjutan.
 
-Skema memakai `finance_transactions`, `finance_debts`, `finance_debt_payments`,
-`finance_categories`, validasi catatan pembayaran,
-serta RPC `finance_report(date)`. RLS membatasi `owner_id = auth.uid()` untuk
-seluruh tabel dan laporan. Role anonim tidak memiliki akses. Endpoint baru
-`POST /api/finance` memverifikasi pengguna, origin, dan Zod; owner tidak diterima
-dari klien. Pesan error SQL tidak diteruskan ke browser.
+### Catatan bulanan
 
-### Cara pencatatan dan arti angka
+Buka `/cash-flow?month=YYYY-MM`. Bulan awal mengikuti Asia/Jakarta. Masukkan
+income Dika dan Affinia melalui kartu masing-masing. Setiap kewajiban yang
+disimpan langsung mengurangi sisa dan muncul di grafik. Sisa negatif berarti
+defisit. Setiap bulan berdiri sendiri. Klik baris untuk mengedit atau menghapus.
+Tambah dan ubah nama kategori di tab Kategori. Perubahan nama berlaku untuk
+seluruh bulan. Pilih filter dan buka baris legenda untuk melihat rincian grafik.
 
-- Sumber dana tetap **Dika** dan **Affi**, di bawah satu akun rumah tangga. Ini
-  bukan dua akun Supabase yang berbeda.
-- Nominal adalah integer Rupiah positif, tanpa sen/desimal. Input nominal dan pokok otomatis memakai koma sebagai pemisah ribuan,
-  misalnya `Rp 1,000,000`, tanpa sen/desimal; yang disimpan tetap integer `1000000`. Batas satu catatan Rp999.999.999.999. Agregat uang
-  dikirim sebagai string lalu diformat dengan BigInt agar total tetap presisi.
-- Jenis transaksi: pemasukan, pengeluaran, transfer Dika–Affi, dan saldo awal.
-  Catat saldo awal sekali saat mulai menggunakan aplikasi, bukan tiap bulan.
-- Transaksi baru default **pending**; saldo awal tetap paid. Status **paid** berarti uang sudah dibayar/diterima; **pending** adalah rencana
-  yang belum berpindah; **cancelled** tidak masuk perhitungan aktual/rencana.
-- Saldo aktual menghitung semua transaksi paid sampai akhir bulan terpilih,
-  termasuk saldo yang dibawa dari bulan sebelumnya. Saldo rencana menyesuaikan
-  pengeluaran dan transfer pending pada bulan terpilih. Income pending tidak
-  diasumsikan sudah tersedia. Transfer internal tidak menambah income/spending
-  dan total transfer bersih dua orang adalah nol, termasuk dalam proyeksi.
-- Income/spending bulanan hanya menghitung pemasukan/pengeluaran paid dalam bulan
-  kalender transaksi. Pending ditampilkan terpisah. Transfer dan saldo awal tidak
-  masuk income/spending. Savings yang dikirim ke tempat simpan di luar dua sumber
-  ini dicatat sebagai pengeluaran/alokasi; bukan otomatis dianggap konsumsi.
-- Untuk patungan, buat satu baris per sumber dana. Jika baru dibayar sebagian,
-  pisahkan nominal paid dan nominal pending agar komitmen tidak terhitung dua kali.
-- Kategori mencakup kewajiban, piutang, subscription, rumah, WiFi, listrik, uang
-  sangu, groceries, savings, transportasi, kesehatan, pendidikan, hiburan, makan
-  di luar, donasi, gaji, bonus, usaha, hadiah, hutang, dan lainnya.
-- Filter sumber/status berlaku pada halaman ledger yang sedang ditampilkan
-  (50 transaksi per halaman); ringkasan dan pivot tetap menghitung seluruh data
-  bulan melalui PostgreSQL, tidak dibatasi halaman PostgREST 1.000 baris.
-- Pilih **Lihat rincian** pada kategori pivot untuk melihat nama transaksi, tanggal,
-  sumber dana, status, catatan, dan nominal per transaksi. Rincian mengikuti bulan
-  laporan, mencakup paid/pending saja, dan memiliki halaman sendiri (50 baris),
-  terpisah dari halaman ledger. Tidak memerlukan migrasi SQL tambahan.
-- Pie chart mengikuti total kolom Paid pada pivot kategori bulan terpilih,
-  lengkap dengan legenda nominal dan persentase. Pending tidak masuk pie.
-- Tren 12 bulan dan card Yang perlu diperhatikan sudah dihapus. Riwayat tetap
-  tersedia melalui pemilih bulan/URL; data lama tidak dihapus.
-- Tab Kategori mendukung tambah dan ubah nama kategori per akun. Kode stabil
-  menjaga referensi transaksi. Rename berlaku pada dropdown, pivot, pie chart,
-  dan histori. Kategori bawaan Pinjaman dan seluruh transaksi berkode pinjaman
-  dimigrasikan menjadi Hutang/hutang. Nama kategori harus unik per akun.
-- Pemilih bulan menggunakan baris panah–input–panah dan baris tombol aksi di
-  ponsel; label visual Bulan laporan dihapus, label aksesibilitas tetap ada.
+Gunakan **Salin dari bulan sebelumnya** untuk memilih dan mengedit kewajiban
+sebelum disimpan. Tanggal yang melewati akhir bulan dipindahkan ke hari terakhir.
+Item yang sudah disalin tidak ditawarkan lagi selama salinannya masih ada.
+Income dan pembayaran utang diisi terpisah.
 
-### Debt Tracker dan cicilan
+### Debt Tracker
 
-Utang (**payable**) berarti kita harus membayar; piutang (**receivable**) berarti
-uang kita dipinjam pihak lain. Isi pihak lain, pemilik dana, pokok total, tanggal
-mulai, jumlah cicilan (1–360), tanggal cicilan pertama, dan jatuh tempo opsional.
-Membuat catatan tidak otomatis mengubah saldo karena tidak semua utang baru
-merupakan uang masuk saat ini.
+Catat nama, pemilik, dan total utang. Setiap pembayaran yang sudah dilakukan
+mengurangi sisa utang. Riwayat bisa dikoreksi atau dihapus. Pembayaran terakhir
+mengikuti tanggal pembayaran terbaru untuk seluruh bulan. Pembayaran tracker
+tidak menambah spending. Masukkan alokasi cicilan sekali di Cash Flow.
+Piutang, jadwal lama, dan pembayaran pending atau batal tetap tersimpan di
+database dan tidak masuk ringkasan utang.
 
-Jadwal membagi pokok ke Rupiah utuh tanpa kehilangan sisa pembulatan. Tanggal
-bulanan dipertahankan bila ada; tanggal 31 dijepit ke akhir Februari lalu kembali
-ke tanggal 31 pada Maret. Jadwal ini tidak menghitung bunga otomatis: masukkan
-jumlah kewajiban total yang ingin dilacak sebagai pokok. Bila perlu nilai bunga
-terpisah, catat sebagai pengeluaran tersendiri.
+### Verifikasi
 
-**Catat cicilan** dan **Catat pembayaran** hanya membuat record pada
-`finance_debt_payments`, bukan transaksi kas. Menambah, mengedit, atau menghapus
-record tracker tidak mengurangi/menambah saldo Dika/Affi dan tidak mengubah
-income, spending, pending, pivot, atau pie chart. Pengeluaran/pemasukan yang nyata
-harus dicatat tersendiri pada tab Transaksi. Pembayaran paid mengurangi sisa pokok;
-pending/cancelled tidak menguranginya. Riwayat record dapat diedit/dihapus dari
-bagian Riwayat catatan pembayaran.
-
-Migrasi `004` menyalin informasi pembayaran yang dahulu terhubung ke utang menjadi
-record tracker terpisah. **Transaksi kas lama tetap ada dan tidak otomatis
-hapus/dibatalkan/dibalik.** Jika sebelumnya sudah ada transaksi manual yang sama,
-tinjau kemungkinan duplikat di ledger sebelum menghapus transaksi; migrasi tidak
-menebak transaksi mana yang benar. Edit transaksi lama sesudah migrasi tidak
-menyinkronkan record tracker lagi, dan sebaliknya.
-
-Database menolak record pembayaran di atas pokok, tanggal sebelum awal utang,
-referensi utang milik akun lain, dan pengurangan pokok di bawah record paid.
-Menghapus utang menghapus record tracker terkait, tetapi transaksi kas tetap
-ada. Record tracker dan kategori dilindungi RLS per owner; anonymous tidak bisa
-mengaksesnya. Hanya label kategori yang bisa diedit, bukan kode atau owner.
-
-### Analisis struktur Google Sheet
-
-Halaman Google Sheet **Monthly Spending Tracker** dapat dibaca melalui tampilan
-HTML setelah akses jaringan diizinkan. Tab yang ditemukan adalah **Spending Plan
-December**, **Spending Plan November**, **Savings**, dan **Debt Tracker**. Analisis
-ini berdasarkan sel yang dirender, bukan audit seluruh formula spreadsheet.
-
-Money In memakai tanggal, sumber, nominal, dan catatan; Money Out memisahkan
-pemilik dana, kategori/deskripsi, nominal, status, dan catatan. Ringkasan sheet
-masih memasukkan beberapa baris Pending ke total pengeluaran/sisa. Karena itu
-aplikasi membedakan saldo aktual dan rencana, serta memisahkan savings/alokasi
-ketika menilai konsumsi. Sebutan Piutang pada beberapa baris sheet mencakup
-cicilan/kartu kredit; di debt tracker aplikasi, arah utang/piutang dibuat eksplisit.
-
-Debt Tracker menggunakan jadwal bulanan per barang dengan nominal dan status;
-ini diwujudkan menjadi jadwal cicilan, progress, dan pembayaran terkait ledger.
-Beberapa tanggal pada tab berlabel November/December masih berada di Oktober.
-Aplikasi memakai bulan kalender **tanggal transaksi**, bukan nama tab. Penyesuaian
-periode gajian atau impor data lama memerlukan pemetaan terlebih dahulu.
-
-**Tidak ada data pribadi dari sheet yang diimpor otomatis ke Supabase, dijadikan
-seed, atau disimpan sebagai angka pribadi di source code.** Tab Savings tidak
-dijadikan asumsi adanya rekening tambahan; versi ini melacak sumber Dika/Affi.
-
-### Pengujian fitur keuangan
-
-```sh
-npx eslint .
-npx tsc --noEmit
-npm test
-npm run test:browser
-npm run build
-```
-
-Tes PostgreSQL disposable memeriksa report income/spending, saldo lintas bulan,
-paid/pending/cancelled, transfer, Rupiah utuh, data lebih dari 1.000 baris,
-piutang, cicilan parsial, batas pembayaran, dan RLS. Browser memakai Auth/PostgREST
-fixture lokal dan SQL migrasi yang sama: input, reload, edit gagal yang menjaga
-isian, pindah bulan, hapus, pembayaran cicilan, tampilan 390/768/1280 px, label,
-fokus, target sentuh, dan API tamu 401. Tidak memakai data keuangan live.
-
-Sesudah menerapkan `003` dan `004` ke proyek development, ulangi dengan record disposable:
-catat saldo awal masing-masing sumber, income, spending paid dan pending,
-transfer internal, utang/piutang, serta cicilan parsial tracker tanpa perubahan saldo. Verifikasi dari perangkat
-kedua dengan akun yang sama. Akun Supabase kedua harus tidak bisa melihat/mengubah
-catatan pertama atau mengakses laporan pertamanya. Migrasi dan smoke test live
-memerlukan akses proyek Supabase; belum dijalankan otomatis dalam implementasi.
-
-### Perubahan cash flow versi 004
-
-Jalankan migrasi `004_finance_categories_and_tracker.sql` pada Supabase melalui
-**SQL Editor → New query**, sesudah `003`, sebelum deploy kode baru. Tidak perlu
-menambah environment variable. Migrasi dan kode tidak diterapkan ke database
-live secara otomatis oleh perubahan ini.
-
-Tes baru memverifikasi salinan record lama tanpa perubahan saldo, tracker CRUD
-independen dari cash ledger, rename Pinjaman→Hutang untuk data historis,
-kategori kustom dan RLS, format koma, pie berdasarkan Paid, status default Pending,
-pengembalian fokus dialog, dan pemilih bulan pada 390/768/1280 px.
-
-### Grafik pengeluaran dengan Chart.js
-
-Pie pengeluaran memakai Chart.js dengan tooltip Rupiah, persentase, dan
-pembagian sumber dana Dika/Affi. Kategori diurutkan berdasarkan nominal terbesar.
-Grafik hanya menghitung pengeluaran paid pada bulan laporan; pending tidak
-dimasukkan. Legenda nominal dan sumber dana tetap tersedia tanpa interaksi
-dan untuk pembaca layar.
-
-### Kategori khusus pada form transaksi
-
-Dropdown kategori menampilkan seluruh katalog, termasuk Transfer dan Saldo awal
-yang namanya sudah diubah. Memilih kategori khusus otomatis menyesuaikan jenis
-transaksi dan menampilkan penerima jika transfer; memilih kategori biasa dari
-jenis khusus kembali menjadi Pengeluaran. Transfer tetap antar sumber dana
-Dika/Affi, termasuk jika kategori dinamai Transfer out. Menu Kategori menjelaskan
-fungsi kategori khusus agar perubahan nama tidak menimbulkan salah pencatatan.
+RPC `monthly_finance_report(date)` membaca data dengan RLS akun aktif.
+`POST /api/finance` memvalidasi pengguna, origin, dan perintah. Penyalinan
+memakai satu INSERT untuk semua baris. Jalankan `npm run lint`,
+`npm run typecheck`, `npm test`, `npm run test:browser`, dan `npm run build`.
+Tes PGlite dan Chromium menggunakan data lokal tanpa kredensial Supabase.

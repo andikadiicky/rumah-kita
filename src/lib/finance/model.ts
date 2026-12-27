@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { todayInJakarta } from "../date";
 
-export const people = { dika: "Dika", affi: "Affi" } as const;
+export const people = { dika: "Dika", affi: "Affinia" } as const;
 export const kinds = { income: "Pemasukan", expense: "Pengeluaran", transfer: "Transfer Dika–Affi", opening: "Saldo awal" } as const;
 export const categories = {
   gaji: "Gaji", bonus: "Bonus", usaha: "Usaha", hadiah: "Hadiah", hutang: "Hutang",
@@ -51,17 +51,24 @@ const transaction = z.strictObject({
   }
 });
 const debt = z.strictObject({
-  id: id.optional(), title: text, direction: z.enum(["payable", "receivable"]), counterparty: text, person,
-  principal: amount, installment_count: z.number().int().min(1).max(360).default(1),
-  first_payment_date: date.nullable().default(null), start_date: date, due_date: date.nullable().default(null), notes: z.string().trim().max(2000).default(""),
-}).refine((v) => v.installment_count <= v.principal && (!v.first_payment_date || v.first_payment_date >= v.start_date) && (!v.due_date || v.due_date >= v.start_date), { message: "Jatuh tempo sebelum tanggal mulai", path: ["due_date"] });
+  id: id.optional(), title: text, direction:z.literal("payable"), person, principal:amount,
+});
+const spendingFields = {
+ person, title:text, transaction_date: date, amount,
+ category: z.string().regex(/^[a-z][a-z0-9_]{0,79}$/),
+ notes:z.string().trim().max(2000)
+};
 export const financeCommandSchema = z.union([
+ z.strictObject({entity:z.literal("income"), action:z.literal("save"),data:z.strictObject({person,month:date.refine(d=>d.endsWith("-01")),amount:z.number().int().nonnegative()})}),
+ z.strictObject({entity:z.literal("spending"), action:z.literal("save"),data:z.strictObject({...spendingFields,id:id.optional()})}),
+ z.strictObject({entity:z.literal("spending"), action:z.literal("delete"),data:z.strictObject({id})}),
+ z.strictObject({entity:z.literal("spending"), action:z.literal("copy"),data:z.array(z.strictObject({...spendingFields,copied_from:id})).min(1)}),
   z.strictObject({ entity: z.literal("transaction"), action: z.literal("save"), data: transaction }),
   z.strictObject({ entity: z.literal("transaction"), action: z.literal("delete"), data: z.strictObject({ id }) }),
   z.strictObject({ entity: z.literal("debt"), action: z.literal("save"), data: debt }),
   z.strictObject({ entity: z.literal("debt"), action: z.literal("delete"), data: z.strictObject({ id }) }),
   z.strictObject({ entity: z.literal("category"), action: z.literal("save"), data: z.strictObject({ id: id.optional(), label: z.string().trim().min(1).max(80) }) }),
-  z.strictObject({ entity: z.literal("debt_payment"), action: z.literal("save"), data: z.strictObject({ id: id.optional(), debt_id: id, payment_date: date, amount, status: z.enum(["paid", "pending", "cancelled"]), notes: z.string().trim().max(2000).default("") }) }),
+  z.strictObject({ entity: z.literal("debt_payment"), action: z.literal("save"), data: z.strictObject({ id: id.optional(), debt_id: id, payment_date: date.refine(d=>d<=todayInJakarta()), amount, status: z.literal("paid"), notes: z.string().trim().max(2000).default("") }) }),
   z.strictObject({ entity: z.literal("debt_payment"), action: z.literal("delete"), data: z.strictObject({ id }) }),
 ]);
 export type FinanceCommand = z.infer<typeof financeCommandSchema>;

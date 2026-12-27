@@ -6,5 +6,5 @@ export const categoryDetailsQuery = z.strictObject({
   category: z.string().regex(/^[a-z][a-z0-9_]{0,79}$/),
   page: z.coerce.number().int().min(1).max(100000).default(1),
 });
-export type CategoryTransaction = Pick<FinanceTransaction, "id" | "transaction_date" | "title" | "person" | "amount" | "status" | "notes">;
+export type CategoryTransaction = Pick<FinanceTransaction, "id" | "transaction_date" | "title" | "person" | "amount" | "notes">;
 export type CategoryDetails = { transactions: CategoryTransaction[]; total: number };

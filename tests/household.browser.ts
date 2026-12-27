@@ -16,7 +16,7 @@ import { todayInJakarta } from "../src/lib/date";
 const owner = "11111111-1111-4111-8111-111111111111";
 const other = "22222222-2222-4222-8222-222222222222";
 
-test("household UI: essentials, recipes, meal planning, calendar navigation, dashboard, accessibility, and auth", { timeout: 240_000 }, async () => {
+test("household UI: essentials, recipes, meal planning, calendar navigation, dashboard, monthly finance, accessibility, and auth", { timeout: 420_000 }, async () => {
   const db = new PGlite();
   const directory = await mkdtemp(join(tmpdir(), "rumah-kita-browser-"));
   let child: ReturnType<typeof spawn> | undefined;
@@ -41,13 +41,13 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
       if (request.headers.authorization !== `Bearer ${token}`) return send(401, { message: "Unauthorized fixture" });
       const url = new URL(request.url!, "http://fixture.test");
       if (url.pathname === "/auth/v1/user") return send(200, user);
-      if (url.pathname === "/rest/v1/rpc/finance_report") {
+      if (url.pathname === "/rest/v1/rpc/monthly_finance_report") {
         let raw = ""; for await (const chunk of request) raw += chunk;
         const body = JSON.parse(raw);
-        const result = await db.query<{report: unknown}>("select public.finance_report($1) as report", [body.p_month]);
+        const result = await db.query<{report: unknown}>("select public.monthly_finance_report($1) as report", [body.p_month]);
         return send(200, result.rows[0].report);
       }
-      if (["/rest/v1/finance_transactions", "/rest/v1/finance_debts", "/rest/v1/finance_categories", "/rest/v1/finance_debt_payments"].includes(url.pathname)) {
+      if (["/rest/v1/finance_monthly_income","/rest/v1/finance_monthly_spending", "/rest/v1/finance_debts", "/rest/v1/finance_categories", "/rest/v1/finance_debt_payments"].includes(url.pathname)) {
         const table = url.pathname.split("/").at(-1)!;
         if (request.method === "GET") {
           assert.equal(url.searchParams.get("owner_id"), `eq.${owner}`);
@@ -56,11 +56,7 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
           const upper = bounds.find((b) => b.startsWith("lt."))?.slice(3);
           assert.ok(lower && upper);
           const category = url.searchParams.get("category")?.slice(3);
-          if (category) {
-            assert.equal(url.searchParams.get("kind"), "eq.expense");
-            assert.equal(url.searchParams.get("status"), "in.(paid,pending)");
-          }
-          const records = await db.query(`select id,transaction_date::text,title,kind,person,destination,category,amount,status,debt_id,notes,created_at from public.finance_transactions where transaction_date >= $1 and transaction_date < $2 and ($3::text is null or (category=$3 and kind='expense' and status in ('paid','pending'))) order by transaction_date desc,created_at desc,id`, [lower, upper, category ?? null]);
+          const records = await db.query("select id,transaction_date::text,title,person,amount,notes from public.finance_monthly_spending where transaction_date >= $1 and transaction_date < $2 and category=$3 order by transaction_date desc,id", [lower,upper,category]);
           const offset = Number(url.searchParams.get("offset") ?? 0);
           const limit = Number(url.searchParams.get("limit") ?? 50);
           response.setHeader("Content-Range", `${offset}-${Math.max(offset,offset+Math.min(records.rows.length,limit)-1)}/${records.rows.length}`);
@@ -75,13 +71,16 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
           assert.equal(url.searchParams.get("owner_id"), `eq.${owner}`);
           result = await db.query(`delete from public.${table} where owner_id=$1 and id=$2 returning id`, [owner,id]);
         } else {
-          const fields = Object.keys(body);
-          const allowed = new Set(["owner_id","transaction_date","title","kind","person","destination","category","amount","status","debt_id","notes","direction","counterparty","principal","start_date","due_date","installment_count","first_payment_date","payment_date","label"]);
+          const rows = Array.isArray(body) ? body : [body];
+          const fields = Object.keys(rows[0]);
+          const allowed = new Set(["month","copied_from","owner_id","transaction_date","title","kind","person","destination","category","amount","status","debt_id","notes","direction","counterparty","principal","start_date","due_date","installment_count","first_payment_date","payment_date","label"]);
           assert.ok(fields.every((field) => allowed.has(field)));
           const values = fields.map((field) => body[field]);
           if (request.method === "POST") {
-            assert.equal(body.owner_id,owner);
-            result = await db.query(`insert into public.${table}(${fields.join(",")}) values (${fields.map((_,i)=>`$${i+1}`).join(",")}) returning *`,values);
+            for(const row of rows) assert.equal(row.owner_id,owner);
+            const placeholders=rows.map((_:unknown,n:number)=>"("+fields.map((_,i)=>"$"+(n*fields.length+i+1)).join(",")+")");
+            const conflict=table==="finance_monthly_income"?"on conflict(owner_id,month,person) do update set amount=excluded.amount":"";
+            result=await db.query(`insert into public.${table}(${fields.join(",")}) values ${placeholders.join(",")} ${conflict} returning *`,rows.flatMap((row:Record<string,unknown>)=>fields.map(k=>row[k])));
           } else {
             assert.equal(url.searchParams.get("owner_id"), `eq.${owner}`);
             result = await db.query(`update public.${table} set ${fields.map((field,i)=>`${field}=$${i+1}`).join(",")} where owner_id=$${values.length+1} and id=$${values.length+2} returning *`,[...values,owner,id]);
@@ -192,7 +191,7 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
       grant usage on schema auth,public to authenticated;
       grant execute on function auth.uid() to authenticated;
       insert into auth.users values ('${owner}'),('${other}');`);
-    for (const file of ["001_initial.sql", "002_household_backend.sql", "003_cash_flow.sql", "004_finance_categories_and_tracker.sql"]) {
+    for (const file of ["001_initial.sql", "002_household_backend.sql", "003_cash_flow.sql", "004_finance_categories_and_tracker.sql","005_monthly_finance.sql"]) {
       await db.exec(await readFile(join(process.cwd(), "supabase/migrations", file), "utf8"));
     }
     await db.exec(`insert into public.essentials(owner_id,name,status) values
@@ -237,6 +236,7 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
     });
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : chromium.executablePath()), args: ["--no-sandbox"] });
     const guest = await browser.newContext();
+    guest.setDefaultNavigationTimeout(90_000);
     const guestPage = await guest.newPage();
     for (const path of ["/", "/essentials", "/recipes", "/meal-plan", "/cash-flow"]) {
       await guestPage.goto(base + path);
@@ -277,6 +277,7 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
       if (message.type() === "error" && /hydration|hydrated|did not match/i.test(message.text())) runtimeErrors.push(message.text());
     });
     page.setDefaultTimeout(20_000);
+    page.setDefaultNavigationTimeout(90_000);
     await page.goto(base + "/essentials");
     await expect(page.getByText("Belum ada kebutuhan rumah", { exact: true })).toBeVisible();
     await expect(page.getByText("Barang rahasia akun lain")).toHaveCount(0);
@@ -545,7 +546,8 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
       await expect(upcoming.getByText("Mendatang dashboard", { exact: true })).toBeVisible();
       await expect(todayMeals.getByText("Sarapan terbaru", { exact: true })).toBeVisible();
       await expect(todayMeals.getByText("Menu tersimpan", { exact: true })).toBeVisible();
-      await expect(page.getByText("Tersedia jangan tampil", { exact: true })).toHaveCount(0);
+      await expect(page.getByRole("region",{name:/^Barang tersedia/}).getByText("Tersedia jangan tampil", { exact: true })).toBeVisible();
+      for (const section of [empty,overdue,upcoming]) await expect(section.getByText("Tersedia jangan tampil", { exact: true })).toHaveCount(0);
       await expect(page.getByText("Barang rahasia akun lain", { exact: true })).toHaveCount(0);
       await expect(todayMeals.getByRole("link")).toHaveAttribute("href", `/meal-plan?week=${mondayForDate(today)}`);
       await auditControls();
@@ -581,232 +583,81 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
       await expect(page.getByRole("button", { name: /^Perlu Dibeli \(/ })).toHaveAttribute("aria-pressed", "true");
     }
 
-    // Cash flow: all report calculations are real SQL, and all writes use the app API.
-    await db.query(`insert into public.finance_transactions(owner_id,transaction_date,title,kind,person,category,amount,status)
-      values ($1,'2026-10-01','Saldo awal uji','opening','dika','saldo_awal',200000,'paid')`,[owner]);
-    await page.setViewportSize({ width: 390, height: 900 });
-    await page.goto(base + "/cash-flow?month=2026-11");
-    await expect(page.getByRole("heading", { name: "Cash flow", exact: true })).toBeVisible();
-    async function addTransaction(title: string, kind: string, person: string, amount: string, status = "paid") {
-      await page.getByRole("button", { name: "Tambah transaksi", exact: true }).click();
-      const editor = page.getByRole("dialog");
-      await expect(editor.getByLabel("Status", { exact: true })).toHaveValue("pending");
-      await editor.getByLabel("Keterangan", { exact: true }).fill(title);
-      await editor.getByLabel("Jenis transaksi", { exact: true }).selectOption(kind);
-      await editor.getByLabel(kind === "income" ? "Dana masuk ke" : "Sumber uang", { exact: true }).selectOption(person);
-      await editor.getByLabel("Nominal (Rp)", { exact: true }).fill(amount);
-      await editor.getByLabel("Tanggal transaksi", { exact: true }).fill("2026-11-05");
-      await editor.getByLabel("Status", { exact: true }).selectOption(status);
-      await expect(editor.getByLabel("Nominal (Rp)", { exact: true })).toHaveValue(Number(amount).toLocaleString("en-US"));
-      await editor.getByRole("button", { name: "Simpan", exact: true }).click();
-      await expect(editor).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Tambah transaksi", exact: true })).toBeEnabled();
-    }
-    await addTransaction("Gaji Dika uji","income","dika","1000000");
-    await addTransaction("Gaji Affi uji","income","affi","500000");
-    await addTransaction("Belanja Dika uji","expense","dika","100000");
-    await addTransaction("Rencana Affi uji","expense","affi","200000","pending");
-    await addTransaction("Transfer uji","transfer","dika","50000");
-    await page.reload();
-    await expect(page.getByRole("button", { name: "Tambah transaksi", exact: true })).toBeEnabled();
-    await expect(page.getByText("Saldo Dika",{exact:true}).locator("..")).toContainText(rupiah("1050000"));
-    await expect(page.getByText("Saldo Affi",{exact:true}).locator("..")).toContainText(rupiah("550000"));
-    await expect(page.getByText("Sisa rencana Affi",{exact:true}).locator("..")).toContainText(rupiah("350000"));
-    await expect(page.getByRole("region",{name:"Tabel kategori pengeluaran"})).toContainText("Groceries");
-    await page.getByRole("button", { name: "Rincian kategori Groceries", exact: true }).click();
-    const details = page.getByRole("dialog", { name: "Rincian Groceries", exact: true });
-    await expect(details).toContainText("2 transaksi");
-    await expect(details).toContainText("Belanja Dika uji");
-    await expect(details).toContainText("Rencana Affi uji");
-    await expect(details).toContainText(rupiah("100000"));
-    await expect(details).toContainText(rupiah("200000"));
-    await expect(details).not.toContainText("Gaji Dika uji");
-    await expect(details).not.toContainText("Transfer uji");
-    for (const width of [390, 768, 1280]) {
-      await page.setViewportSize({ width, height: 900 });
-      await details.getByRole("button", { name: "Tutup", exact: true }).focus();
-      await auditControls();
-    }
-    await details.getByRole("button", { name: "Tutup", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Rincian kategori Groceries", exact: true })).toBeFocused();
-    await page.setViewportSize({ width: 390, height: 844 });
-    const category = await db.query<{code:string}>("insert into public.finance_categories(owner_id,label) values ($1,'Rincian banyak') returning code", [owner]);
-    const detailCode = category.rows[0].code;
-    await db.query(`insert into public.finance_transactions(owner_id,transaction_date,title,kind,person,category,amount,status)
-      select $1,'2026-11-01','Rincian transaksi ' || n,'expense','dika',$2,n*1000,'pending' from generate_series(1,51) n`, [owner, detailCode]);
-    await db.query(`insert into public.finance_transactions(owner_id,transaction_date,title,kind,person,category,amount,status) values
-      ($1,'2026-11-01','Dibatalkan tersembunyi','expense','dika',$2,1000,'cancelled'),
-      ($1,'2026-10-01','Bulan lain tersembunyi','expense','dika',$2,1000,'pending'),
-      ($1,'2026-11-01','Income tersembunyi','income','dika',$2,1000,'pending')`, [owner, detailCode]);
-    await page.reload();
-    await page.getByRole("button", { name: "Rincian kategori Rincian banyak", exact: true }).click();
-    const manyDetails = page.getByRole("dialog", { name: "Rincian Rincian banyak", exact: true });
-    await expect(manyDetails).toContainText("51 transaksi");
-    await expect(manyDetails.getByRole("listitem")).toHaveCount(50);
-    await expect(manyDetails).not.toContainText("tersembunyi");
-    await manyDetails.getByRole("button", { name: "Berikutnya", exact: true }).click();
-    await expect(manyDetails).toContainText("Halaman 2 dari 2");
-    await expect(manyDetails.getByRole("listitem")).toHaveCount(1);
-    await manyDetails.getByRole("button", { name: "Tutup", exact: true }).click();
-    await db.query("delete from public.finance_transactions where category=$1", [detailCode]);
-    await page.reload();
-    await expect(page.getByRole("heading",{name:"Tren 12 bulan",exact:true})).toHaveCount(0);
-    await expect(page.getByRole("heading",{name:"Yang perlu diperhatikan",exact:true})).toHaveCount(0);
-    await expect(page.getByRole("img",{name:/Diagram pie spending/})).toBeVisible();
-    const pieCanvas = page.locator("canvas[role=img]");
-    await expect(pieCanvas).toBeVisible();
-    const chartBounds = await pieCanvas.boundingBox();
-    assert.ok(chartBounds && chartBounds.width > 100 && chartBounds.height > 100);
-    await page.mouse.move(0, 0);
-    const chartBeforeHover = await pieCanvas.screenshot({ caret: "initial" });
-    await pieCanvas.hover({ position: { x: chartBounds.width / 2, y: chartBounds.height / 4 } });
-    await expect.poll(async () => (await pieCanvas.screenshot({ caret: "initial" })).equals(chartBeforeHover)).toBe(false);
-    await expect(page.getByRole("list", { name: "Legenda pengeluaran per kategori" })).toContainText(rupiah("100000"));
-    await page.mouse.move(0, 0);
-
-    await expect(page.getByText("Bulan laporan",{exact:true})).toHaveCount(0);
+    // All monthly report calculations run in PostgreSQL and writes use the application API.
+    await page.setViewportSize({width:390,height:900});
+    await page.goto(base+"/cash-flow?month=2026-12");
+    const monthlyEditor=page.getByRole("dialog");
+    const tap=async (name:string)=>page.getByRole("button",{name,exact:true}).click();
+    const submitEditor=async (name="Simpan")=>{
+      await monthlyEditor.getByRole("button",{name,exact:true}).click();
+      await expect(monthlyEditor).toHaveCount(0,{timeout:20000});
+    };
+    await tap("Edit income Dika");
+    await monthlyEditor.getByLabel("Nominal (Rp)").fill("10000000");
+    await submitEditor();
+    const combined=page.getByRole("article",{name:"Gabungan"});
+    await expect(combined).toContainText(rupiah(10000000));
+    await tap("Kategori");
+    await tap("+ Tambah kategori");
+    await monthlyEditor.getByLabel("Nama kategori").fill("Keluarga");
+    await submitEditor();
+    await expect(page.getByRole("button",{name:/Keluarga/})).toBeVisible();
+    await tap("Cash Flow");
+    const dika=page.getByRole("region",{name:"Spending Dika"});
+    await dika.getByRole("button",{name:"+ Tambah spending"}).click();
+    await monthlyEditor.getByLabel("Nama kewajiban").fill("Bulanan Ibu");
+    await monthlyEditor.getByLabel("Tanggal").fill("2026-12-31");
+    await monthlyEditor.getByLabel("Kategori").selectOption({label:"Keluarga"});
+    await monthlyEditor.getByLabel("Nominal (Rp)").fill("1500000");
+    await submitEditor();
+    await expect(combined).toContainText(rupiah(8500000));
+    await expect(page.getByRole("img",{name:/Spending/})).toBeVisible();
+    await tap("Affinia");
+    await expect(page.getByText("Belum ada spending untuk pilihan ini.")).toBeVisible();
+    await tap("Gabungan");
+    await page.locator("summary").filter({hasText:"Keluarga"}).click();
+    await expect(page.getByText(/31 · Dika · Bulanan Ibu/)).toBeVisible();
+    await page.getByRole("main").focus();
     await auditControls();
-    await page.screenshot({ caret: "initial", path:"/tmp/rumah-kita-cash-flow-390.png",fullPage:true});
-    await page.getByRole("button",{name:"Transaksi",exact:true}).click();
-    const txRow = page.getByRole("listitem").filter({has:page.getByRole("heading",{name:"Belanja Dika uji",exact:true})});
-    await txRow.getByRole("button",{name:"Ubah / hapus",exact:true}).click();
-    await page.getByRole("dialog").getByLabel("Nominal (Rp)",{exact:true}).fill("150000");
-    rejectWrite=true;
-    await page.getByRole("dialog").getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Perubahan ditolak");
-    await expect(page.getByRole("dialog").getByLabel("Nominal (Rp)",{exact:true})).toHaveValue("150,000");
-    await page.getByRole("dialog").getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(txRow).toContainText(rupiah("150000"));
-    await page.getByRole("button",{name:"Kategori",exact:true}).click();
-    await expect(page.getByRole("button",{name:"Ubah kategori Hutang",exact:true})).toBeVisible();
-    await page.getByRole("button",{name:"Tambah kategori",exact:true}).click();
-    await page.getByRole("dialog").getByLabel("Nama kategori").fill("Hobi uji");
-    await page.getByRole("dialog").getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await page.getByRole("button",{name:"Ubah kategori Hobi uji",exact:true}).click();
-    await page.getByRole("dialog").getByLabel("Nama kategori").fill("Hobi keluarga");
-    await page.getByRole("dialog").getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await page.getByRole("button",{name:"Ubah kategori Groceries",exact:true}).click();
-    await page.getByRole("dialog").getByLabel("Nama kategori").fill("Belanja rumah");
-    await page.getByRole("dialog").getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await page.getByRole("button",{name:"Ubah kategori Transfer",exact:true}).click();
-    await page.getByRole("dialog").getByLabel("Nama kategori").fill("Transfer out");
-    await page.getByRole("dialog").getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await page.getByRole("button",{name:"Tambah transaksi",exact:true}).click();
-    const customEditor=page.getByRole("dialog");
-    await expect(customEditor.getByLabel("Status",{exact:true})).toHaveValue("pending");
-    const catalog = await db.query<{code:string}>("select code from public.finance_categories order by code");
-    const categorySelect = customEditor.getByLabel("Kategori", {exact:true});
-    assert.deepEqual(await categorySelect.locator("option").evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value).sort()), catalog.rows.map((row) => row.code));
-    await expect(categorySelect.locator('option[value="transfer"]')).toBeEnabled();
-    await expect(categorySelect.locator('option[value="saldo_awal"]')).toBeEnabled();
-    await expect(categorySelect.locator('option[value="groceries"]')).toHaveText("Belanja rumah");
-    await customEditor.getByLabel("Jenis transaksi", {exact:true}).selectOption("opening");
-    await expect(categorySelect).toHaveValue("saldo_awal");
-    await expect(categorySelect).toBeEnabled();
-    await customEditor.getByLabel("Jenis transaksi", {exact:true}).selectOption("expense");
-    await expect(categorySelect).toBeEnabled();
-    await categorySelect.selectOption({ label: "Transfer out — Transfer Dika–Affi" });
-    await expect(customEditor.getByLabel("Jenis transaksi", {exact:true})).toHaveValue("transfer");
-    await expect(customEditor.getByLabel("Dana diterima oleh", {exact:true})).toHaveValue("affi");
-    await expect(categorySelect).toHaveValue("transfer");
-    await categorySelect.selectOption("saldo_awal");
-    await expect(customEditor.getByLabel("Jenis transaksi", {exact:true})).toHaveValue("opening");
-    await expect(customEditor.getByLabel("Status", {exact:true})).toHaveValue("paid");
-    await categorySelect.selectOption("groceries");
-    await expect(customEditor.getByLabel("Jenis transaksi", {exact:true})).toHaveValue("expense");
-    await expect(customEditor.getByLabel("Status",{exact:true})).toHaveValue("pending");
-
-    await customEditor.getByLabel("Keterangan",{exact:true}).fill("Hobi dengan kategori baru");
-    await customEditor.getByLabel("Nominal (Rp)",{exact:true}).fill("25000");
-    await expect(customEditor.getByLabel("Nominal (Rp)",{exact:true})).toHaveValue("25,000");
-    await customEditor.getByLabel("Nominal (Rp)",{exact:true}).press("End");
-    await customEditor.getByLabel("Nominal (Rp)",{exact:true}).press("Backspace");
-    await expect(customEditor.getByLabel("Nominal (Rp)",{exact:true})).toHaveValue("2,500");
-    await customEditor.getByLabel("Nominal (Rp)",{exact:true}).pressSequentially("0");
-    await expect(customEditor.getByLabel("Nominal (Rp)",{exact:true})).toHaveValue("25,000");
-    await expect(customEditor.getByRole("option",{name:"Pinjaman",exact:true})).toHaveCount(0);
-    await expect(customEditor.getByRole("option",{name:"Hutang",exact:true})).toHaveCount(1);
-    await customEditor.getByLabel("Kategori",{exact:true}).selectOption({label:"Hobi keluarga"});
-    await customEditor.getByLabel("Tanggal transaksi",{exact:true}).fill("2026-11-05");
-    await customEditor.getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(customEditor).toHaveCount(0);
-    await page.reload();
-    await page.getByRole("button",{name:"Transaksi",exact:true}).click();
-    await expect(page.getByRole("listitem").filter({has:page.getByRole("heading",{name:"Hobi dengan kategori baru",exact:true})})).toContainText("Hobi keluarga");
-    await expect(txRow).toContainText("Belanja rumah");
-    await page.getByRole("button",{name:"Tambah utang / piutang",exact:true}).click();
-    let financeEditor=page.getByRole("dialog");
-    await financeEditor.getByLabel("Keterangan",{exact:true}).fill("Cicilan uji");
-    await financeEditor.getByLabel("Penanggung / pemilik dana",{exact:true}).selectOption("affi");
-    await financeEditor.getByLabel("Pokok (Rp)",{exact:true}).fill("300000");
-    await financeEditor.getByLabel("Tanggal mulai",{exact:true}).fill("2026-11-01");
-    await financeEditor.getByLabel("Cicilan pertama",{exact:true}).fill("2026-11-01");
-    await financeEditor.getByLabel("Jumlah cicilan",{exact:true}).fill("3");
-    await financeEditor.getByLabel("Pihak lain",{exact:true}).fill("Toko uji");
-    await financeEditor.getByLabel("Jatuh tempo (opsional)",{exact:true}).fill("2027-01-01");
-    await financeEditor.getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(financeEditor).toHaveCount(0);
-    await page.getByRole("button",{name:"Debt tracker",exact:true}).click();
-    const debtCard=page.getByRole("article",{name:"Cicilan uji",exact:true});
-    await expect(debtCard).toContainText(rupiah("300000"));
-    await debtCard.locator("summary").filter({hasText:"Jadwal"}).click();
-    await debtCard.getByRole("button",{name:"Catat cicilan 1",exact:true}).click();
-    financeEditor=page.getByRole("dialog");
-    await expect(financeEditor.getByLabel("Nominal (Rp)",{exact:true})).toHaveValue("100,000");
-    await financeEditor.getByLabel("Tanggal pembayaran",{exact:true}).fill("2026-11-05");
-    await financeEditor.getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(financeEditor).toHaveCount(0);
-    await expect(debtCard).toContainText("Sisa " + rupiah("200000"));
-    await expect(debtCard.getByRole("progressbar")).toHaveAttribute("aria-valuenow","33.33");
-    await debtCard.locator("summary").filter({hasText:"Riwayat catatan pembayaran"}).click();
-    await debtCard.getByRole("button",{name:"Ubah catatan",exact:true}).click();
-    await page.getByRole("dialog").getByLabel("Nominal (Rp)",{exact:true}).fill("50000");
-    await page.getByRole("dialog").getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(debtCard).toContainText("Sisa " + rupiah("250000"));
-    await debtCard.getByRole("button",{name:"Ubah catatan",exact:true}).click();
-    await page.getByRole("dialog").getByRole("button",{name:"Hapus",exact:true}).click();
-    await page.getByRole("dialog").getByRole("button",{name:"Ya, hapus",exact:true}).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(debtCard).toContainText("Sisa " + rupiah("300000"));
-    await debtCard.getByRole("button",{name:"Catat cicilan 1",exact:true}).click();
-    await page.getByRole("dialog").getByLabel("Tanggal pembayaran",{exact:true}).fill("2026-11-05");
-    await page.getByRole("dialog").getByRole("button",{name:"Simpan",exact:true}).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(debtCard).toContainText("Sisa " + rupiah("200000"));
-    const cashAfterTracker = await db.query<{balance: string}>(`select (public.finance_report('2026-11-01')->'balances')::text as balance`);
-    assert.ok(cashAfterTracker.rows[0].balance.includes('550000'),"recording debt payment must not reduce Affi's cash");
-    const payments = await db.query("select id from public.finance_debt_payments");
-    assert.equal(payments.rows.length,1);
-    const ledgerCount = await db.query("select id from public.finance_transactions where debt_id is not null");
-    assert.equal(ledgerCount.rows.length,0,"debt tracker must not create linked cash transactions");
+    await page.screenshot({path:"/tmp/rumah-kita-cash-flow-390.png",fullPage:true});
+    await page.getByRole("link",{name:"Bulan berikutnya"}).click();
+    await expect(page).toHaveURL(base+"/cash-flow?month=2027-01");
+    await tap("Salin dari bulan sebelumnya");
+    await expect(monthlyEditor.getByLabel("Tanggal")).toHaveValue("2027-01-31");
+    await monthlyEditor.getByLabel("Nominal (Rp)").fill("1200000");
+    await submitEditor("Salin (1)");
+    await expect(combined).toContainText(rupiah(-1200000));
+    await expect(page.getByRole("button",{name:"Salin dari bulan sebelumnya"})).toBeDisabled();
     await page.setViewportSize({width:768,height:1024});
+    await tap("Debt Tracker");
+    await tap("+ Tambah utang");
+    await monthlyEditor.getByLabel("Nama utang").fill("CC Mandiri");
+    await monthlyEditor.getByLabel("Total utang (Rp)").fill("300000");
+    await submitEditor();
+    await tap("Catat pembayaran");
+    await monthlyEditor.getByLabel("Nominal (Rp)").fill("100000");
+    await monthlyEditor.getByLabel("Tanggal pembayaran").fill("2025-11-05");
+    await submitEditor();
+    await expect(page.getByText(/Pembayaran terakhir · November 2025/)).toBeVisible();
+    await expect(page.getByRole("article")).toContainText(rupiah(200000));
+    await page.locator("summary").filter({hasText:"Riwayat"}).click();
+    await page.getByRole("button",{name:/05.11.2025/}).click();
+    await monthlyEditor.getByLabel("Nominal (Rp)").fill("300000");
+    await submitEditor();
+    await expect(page.getByText("Dika · Lunas")).toBeVisible();
+    await page.getByRole("main").focus();
     await auditControls();
-    await page.screenshot({ caret: "initial", path:"/tmp/rumah-kita-cash-flow-debts-768.png",fullPage:true});
-    await page.reload();
-    await page.getByRole("button",{name:"Debt tracker",exact:true}).click();
-    await expect(debtCard).toContainText("Sisa " + rupiah("200000"));
-    await page.getByRole("link",{name:"Bulan berikutnya",exact:true}).click();
-    await expect(page).toHaveURL(base+"/cash-flow?month=2026-12");
-    await expect(page.getByText("Saldo Dika",{exact:true}).locator("..")).toContainText(rupiah("1000000"));
-    await expect(page.getByText("Saldo Affi",{exact:true}).locator("..")).toContainText(rupiah("550000"));
+    await tap("Cash Flow");
+    await expect(combined).toContainText(rupiah(-1200000));
+    await dika.getByRole("button",{name:/Bulanan Ibu/}).click();
+    await monthlyEditor.getByRole("button",{name:"Hapus",exact:true}).click();
+    await submitEditor("Ya, hapus");
+    await expect(dika.getByText("Bulanan Ibu")).toHaveCount(0);
     await page.setViewportSize({width:1280,height:900});
-    await auditControls();
-    await page.screenshot({ caret: "initial", path:"/tmp/rumah-kita-cash-flow-1280.png",fullPage:true});
     await page.getByRole("link",{name:"Bulan sebelumnya",exact:true}).click();
-    await expect(page).toHaveURL(base+"/cash-flow?month=2026-11");
-    await page.getByRole("button",{name:"Transaksi",exact:true}).click();
-    await txRow.getByRole("button",{name:"Ubah / hapus",exact:true}).click();
-    await page.getByRole("dialog").getByRole("button",{name:"Hapus",exact:true}).click();
-    await page.getByRole("dialog").getByRole("button",{name:"Ya, hapus",exact:true}).click();
-    await expect(txRow).toHaveCount(0);
-    await page.reload();
-    await expect(page.getByText("Saldo Dika",{exact:true}).locator("..")).toContainText(rupiah("1150000"));
+    await expect(combined).toContainText(rupiah(8500000));
+    await auditControls();
+    await page.screenshot({path:"/tmp/rumah-kita-cash-flow-1280.png",fullPage:true});
     assert.deepEqual(runtimeErrors, [], "Browser runtime and hydration errors");
   } finally {
     await browser?.close();

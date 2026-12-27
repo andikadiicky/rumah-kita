@@ -1,90 +1,241 @@
 "use client";
-
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { buttonClass as button, inputClass as input } from "@/components/household-form";
+import { useState } from "react";
+import { buttonClass as button, inputClass } from "@/components/household-form";
 import { useHouseholdMutation } from "@/lib/household/use-household-mutation";
-import { debtIsOverdue, debtSchedule, kinds, monthLabel, people, percent, rupiah, shiftMonth, statuses, type FinanceCommand, type FinanceReport, type FinanceTransaction } from "@/lib/finance/model";
-import { CategoryDetailsDialog } from "./category-details";
+import { monthLabel, people, rupiah, shiftMonth, type FinanceCommand, type Person } from "@/lib/finance/model";
+import { summary, type Report } from "@/lib/finance/monthly";
+import { FinanceEditor, primary, type EditorTarget } from "./finance-editor";
+import { DebtTracker } from "./record-editors";
 import { CategoryPie } from "./category-pie";
-import { RecordEditor } from "./record-editors";
-import { FinanceEditor, type EditorTarget } from "./finance-editor";
 
-const subscribeReady = () => () => {};
-const ready = () => true;
-const notReady = () => false;
-
-function Stat({ label, amount, hint }: { label: string; amount: string | bigint; hint?: string }) {
-  return <div className="min-w-0 rounded-xl border border-stone-200 bg-white p-4"><p className="text-sm text-stone-500">{label}</p><p className={`mt-2 text-xl font-semibold break-words ${BigInt(amount) < BigInt(0) ? "text-red-800" : ""}`}>{rupiah(amount)}</p>{hint && <p className="mt-2 text-xs leading-5 text-stone-500">{hint}</p>}</div>;
-}
-
-export function CashFlowClient({ month, page, total, today, report, transactions }: {
-  month: string; page: number; total: number; today: string; report: FinanceReport; transactions: FinanceTransaction[];
-}) {
-  const router = useRouter();
-  const hydrated = useSyncExternalStore(subscribeReady, ready, notReady);
-  const [tab, setTab] = useState("summary");
-  const [person, setPerson] = useState("all");
-  const [status, setStatus] = useState("all");
-  const opener = useRef<HTMLElement | null>(null);
-  const addButton = useRef<HTMLButtonElement>(null);
-  const restoreFocus = useRef(false);
-  const [detailCategory, setDetailCategory] = useState<string | null>(null);
-  const [target, setTarget] = useState<EditorTarget | null>(null);
-  const { save, refresh, busy: mutating, announcement, saving, refreshing } = useHouseholdMutation<FinanceCommand>({
-    endpoint: "/api/finance", missing: "Catatan tidak ditemukan. Tutup editor, lalu muat ulang data.",
-    invalid: "Perubahan ditolak. Periksa nominal, sisa pokok utang, sumber uang, dan tanggal. Pembayaran tidak boleh melebihi sisa utang.",
-    saved: "Catatan keuangan berhasil disimpan.", deleted: "Catatan dihapus. Saldo dan laporan sudah dihitung ulang.",
-  });
-  const busy = mutating || !hydrated;
-  function openEditor(value: EditorTarget) { opener.current = document.activeElement as HTMLElement | null; setTarget(value); }
-  function closeEditor() { restoreFocus.current = true; setTarget(null); }
-  useEffect(() => {
-    if (!busy && !target && !detailCategory && restoreFocus.current) {
-      const original = opener.current;
-      if (original?.isConnected && !original.hasAttribute("disabled")) original.focus();
-      else addButton.current?.focus();
-      restoreFocus.current = false;
-    }
-  }, [busy, target, detailCategory]);
-  const previous = shiftMonth(month, -1); const next = shiftMonth(month, 1);
-  const filtered = transactions.filter((t) => (person === "all" || t.person === person || t.destination === person) && (status === "all" || t.status === status));
-  const date = today.startsWith(month) ? today : `${month}-01`;
-  const end = new Date(`${month}-01T00:00:00Z`); end.setUTCMonth(end.getUTCMonth() + 1); end.setUTCDate(0);
-  const cutoff = today < end.toISOString().slice(0, 10) ? today : end.toISOString().slice(0, 10);
-  const outstanding = (direction: string) => report.debts.filter((d) => d.direction === direction).reduce((sum, d) => sum + BigInt(d.remaining), BigInt(0));
-  const categoryLabels = Object.fromEntries(report.categories.map((c) => [c.code, c.label]));
-  return <section className="space-y-6" aria-busy={busy}>
-    <header><p className="mb-3 text-sm font-medium uppercase tracking-widest text-amber-800">Keuangan keluarga</p><h1 className="text-3xl font-semibold">Cash flow</h1><p className="mt-3 text-stone-600">Catatan rupiah, sumber dana, dan kebiasaan belanja dari bulan ke bulan.</p></header>
-    <nav aria-label="Pilih bulan" className="grid min-w-0 gap-3 rounded-xl border border-stone-200 bg-white p-3 @min-[600px]:grid-cols-[minmax(0,1fr)_auto] sm:p-4">
-      <div className="grid min-w-0 grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2">
-        {previous ? <Link aria-label="Bulan sebelumnya" href={`/cash-flow?month=${previous}`} className={`${button} inline-flex w-11 items-center justify-center px-0`}>←</Link> : <span />}
-        <input id="finance-month" aria-label="Pilih bulan laporan" type="month" disabled={busy} min="0001-01" max="9998-12" className={`${input} min-w-0`} value={month} onChange={(e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) router.push(`/cash-flow?month=${e.target.value}`); }} />
-        {next ? <Link aria-label="Bulan berikutnya" href={`/cash-flow?month=${next}`} className={`${button} inline-flex w-11 items-center justify-center px-0`}>→</Link> : <span />}
+function Balance({ person, report, edit }: { person?: Person; report: Report; edit: (t: EditorTarget) => void }) {
+  const { income, spending, left } = summary(report, person);
+  const ratio = income ? (Number(spending) * 100) / Number(income) : 0;
+  return (
+    <article
+      aria-label={person ? people[person] : "Gabungan"}
+      className={
+        "min-w-0 rounded-2xl border p-4 sm:p-5 " +
+        (person
+          ? "border-stone-200 bg-white"
+          : "col-span-full border-emerald-950 bg-emerald-950 text-white lg:col-span-1")
+      }
+    >
+      <h2 className="mb-2 font-semibold">{person ? people[person] : "Gabungan"}</h2>
+      <p className="text-sm">{left < 0n ? "Defisit" : "Sisa setelah alokasi"}</p>
+      <strong
+        className={
+          "text-lg tracking-tight sm:text-2xl " + (left < 0n ? (person ? "text-red-700" : "text-red-300") : "")
+        }
+      >
+        {rupiah(left)}
+      </strong>
+      <div className="mt-3 h-2 overflow-hidden rounded-full bg-stone-200">
+        <div
+          style={{ width: Math.min(100, income ? ratio : spending ? 100 : 0) + "%" }}
+          className={"h-full rounded-full " + (left < 0n ? "bg-red-500" : "bg-orange-400")}
+        />
       </div>
-      <div className="grid grid-cols-2 gap-2"><Link className={`${button} inline-flex items-center justify-center`} href={`/cash-flow?month=${today.slice(0, 7)}`}>Bulan ini</Link><button disabled={busy} onClick={refresh} className={button}>{refreshing ? "Memuat…" : "Muat ulang"}</button></div>
-    </nav>
-    <div className="flex flex-wrap gap-2"><button ref={addButton} disabled={busy} onClick={() => openEditor({ entity: "transaction" })} className={`${button} bg-emerald-900 text-white hover:bg-emerald-800`}>Tambah transaksi</button><button disabled={busy} onClick={() => openEditor({ entity: "debt" })} className={button}>Tambah utang / piutang</button></div>
-    <p role="status" aria-live="polite" className="min-h-5 text-sm text-emerald-900">{saving ? "Menyimpan…" : refreshing ? "Memuat data terbaru…" : announcement}</p>
-    <div role="group" aria-label="Tampilan keuangan" className="flex flex-wrap gap-2">{[["summary", "Ringkasan & analisis"], ["ledger", "Transaksi"], ["debts", "Debt tracker"], ["categories", "Kategori"]].map(([value, label]) => <button key={value} disabled={busy} aria-pressed={tab === value} onClick={() => setTab(value)} className={`${button} ${tab === value ? "bg-emerald-900 text-white hover:bg-emerald-800" : "bg-white"}`}>{label}</button>)}</div>
-    {tab === "summary" && <div className="space-y-6">
-      <h2 className="text-xl font-semibold">Ringkasan {monthLabel(month)}</h2><p className="text-sm text-stone-500">Baru mulai? Catat saldo awal Dika/Affi sekali pada awal pencatatan. Saldo dibawa otomatis ke bulan berikutnya, jangan diisi ulang setiap bulan.</p>
-      <div className="grid gap-3 @min-[520px]:grid-cols-2 @min-[900px]:grid-cols-4"><Stat label="Income diterima" amount={report.income} /><Stat label="Spending dibayar" amount={report.spending} /><Stat label="Pengeluaran pending" amount={report.pending} hint="Belum mengurangi saldo aktual." /><Stat label="Arus kas bersih" amount={BigInt(report.income) - BigInt(report.spending)} hint="Income − spending; tanpa transfer dan saldo awal." /></div>
-      <div className="grid gap-3 @min-[520px]:grid-cols-2"><Stat label="Saldo gabungan aktual" amount={report.balances.reduce((s, b) => s + BigInt(b.closing), BigInt(0))} /><Stat label="Sisa gabungan setelah rencana" amount={report.balances.reduce((s, b) => s + BigInt(b.closing) - BigInt(b.reserved), BigInt(0))} hint="Saldo gabungan dikurangi spending pending; transfer internal tidak mengubah total gabungan." /></div>
-      <section aria-labelledby="balances" className="space-y-3"><h2 id="balances" className="text-xl font-semibold">Sisa uang per sumber</h2><p className="text-sm text-stone-500">Posisi akhir bulan terpilih; saldo dibawa dari bulan sebelumnya, bukan direset tiap bulan.</p><div className="grid gap-3 @min-[520px]:grid-cols-2">{report.balances.map((b) => <div key={b.person} className="space-y-3"><Stat label={`Saldo ${people[b.person]}`} amount={b.closing} hint={`Saldo awal bulan ${rupiah(b.opening)}`} /><Stat label={`Sisa rencana ${people[b.person]}`} amount={BigInt(b.closing) - BigInt(b.reserved)} hint="Setelah rencana pengeluaran dan transfer pending bulan ini." /></div>)}</div></section>
-      <section aria-labelledby="pivot" className="rounded-xl border border-stone-200 bg-white p-4 sm:p-6"><h2 id="pivot" className="text-xl font-semibold">Pivot pengeluaran per kategori</h2><p className="my-3 text-sm text-stone-500">Spending yang sudah dibayar dipisah berdasarkan pemilik dana; pending terpisah. Pilih kategori untuk melihat nominal setiap transaksi.</p>{report.pivot.length ? <div className="overflow-x-auto rounded" tabIndex={0} role="region" aria-label="Tabel kategori pengeluaran"><table className="w-full min-w-[560px] text-left text-sm"><caption className="sr-only">Pengeluaran {monthLabel(month)} dalam rupiah</caption><thead><tr>{["Kategori", "Dika", "Affi", "Paid", "Pending"].map((s) => <th key={s} className="border-b p-3" scope="col">{s}</th>)}</tr></thead><tbody>{report.pivot.map((row) => <tr key={row.category}><th scope="row" className="border-b border-stone-100 p-3 font-medium"><button disabled={busy} aria-label={`Rincian kategori ${categoryLabels[row.category] ?? row.category}`} onClick={() => { opener.current = document.activeElement as HTMLElement | null; setDetailCategory(row.category); }} className="min-h-11 text-left text-emerald-900 underline decoration-emerald-300 underline-offset-4">{categoryLabels[row.category] ?? row.category}<span className="block text-xs font-normal">Lihat rincian</span></button><div aria-hidden="true" className="mt-2 h-1 rounded bg-stone-100"><div className="h-1 rounded bg-emerald-700" style={{ width: `${percent(row.paid, report.spending)}%` }} /></div></th>{[row.dika, row.affi, row.paid, row.pending].map((amount, i) => <td key={i} className="border-b border-stone-100 p-3 whitespace-nowrap">{rupiah(amount)}</td>)}</tr>)}</tbody><tfoot><tr><th scope="row" className="p-3">Total</th><td className="p-3">{rupiah(report.pivot.reduce((n, r) => n + BigInt(r.dika), BigInt(0)))}</td><td className="p-3">{rupiah(report.pivot.reduce((n, r) => n + BigInt(r.affi), BigInt(0)))}</td><td className="p-3">{rupiah(report.spending)}</td><td className="p-3">{rupiah(report.pending)}</td></tr></tfoot></table></div> : <p>Belum ada pengeluaran pada bulan ini.</p>}</section>
-      <CategoryPie report={report} />
-    </div>}
-    {tab === "ledger" && <section className="space-y-4" aria-labelledby="ledger"><h2 id="ledger" className="text-xl font-semibold">Transaksi {monthLabel(month)} ({total})</h2><p className="text-sm text-stone-500">Filter berlaku pada halaman transaksi ini; ringkasan menghitung seluruh data bulan. Maksimal 50 transaksi per halaman.</p><div className="grid gap-3 sm:grid-cols-2"><div><label className="mb-2 block text-sm" htmlFor="filter-person">Sumber / penerima</label><select id="filter-person" className={input} value={person} onChange={(e) => setPerson(e.target.value)}><option value="all">Semua sumber</option>{Object.entries(people).map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></div><div><label className="mb-2 block text-sm" htmlFor="filter-status">Status</label><select id="filter-status" className={input} value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">Semua status</option>{Object.entries(statuses).map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></div></div>{filtered.length === 0 ? <p className="rounded-xl border border-dashed p-6">Belum ada transaksi yang cocok. Tambah transaksi atau ubah filter.</p> : <ul className="space-y-3">{filtered.map((t) => <li key={t.id} className="flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-xl border border-stone-200 bg-white p-4"><div className="min-w-0"><h3 className="font-semibold break-words">{t.title}</h3><p className="mt-1 text-sm text-stone-500">{t.transaction_date} · {kinds[t.kind]} · {categoryLabels[t.category] ?? t.category}</p><p className="mt-1 text-sm">{people[t.person]}{t.destination ? ` → ${people[t.destination]}` : ""} · {statuses[t.status]}{t.debt_id ? " · Pembayaran utang/piutang" : ""}</p>{t.notes && <p className="mt-2 text-sm whitespace-pre-wrap break-words">{t.notes}</p>}</div><div className="flex flex-wrap items-center gap-3"><strong>{rupiah(t.amount)}</strong><button disabled={busy} onClick={() => openEditor({ entity: "transaction", item: t })} className={button}>Ubah / hapus</button></div></li>)}</ul>}<nav aria-label="Halaman transaksi" className="flex flex-wrap gap-3">{page > 1 && <Link className={`${button} inline-flex items-center`} href={`/cash-flow?month=${month}&page=${page - 1}`}>Sebelumnya</Link>}<span className="flex min-h-11 items-center text-sm">Halaman {page} dari {Math.max(1, Math.ceil(total / 50))}</span>{page * 50 < total && <Link className={`${button} inline-flex items-center`} href={`/cash-flow?month=${month}&page=${page + 1}`}>Berikutnya</Link>}</nav></section>}
-    {tab === "debts" && <section className="space-y-4" aria-labelledby="debts"><h2 id="debts" className="text-xl font-semibold">Debt tracker — {monthLabel(month)}</h2><div className="grid gap-3 sm:grid-cols-2"><Stat label="Utang tersisa" amount={outstanding("payable")} /><Stat label="Piutang belum kembali" amount={outstanding("receivable")} /></div><p className="text-sm text-stone-500">Hanya pencatatan utang/piutang sampai akhir bulan terpilih. Catatan paid mengurangi sisa pokok, tetapi tidak mengubah saldo atau membuat transaksi kas. Pengeluaran/pemasukan dicatat terpisah di Transaksi.</p>{report.debts.length === 0 ? <p className="rounded-xl border border-dashed p-6">Belum ada utang atau piutang. Tambahkan catatan pertama di atas.</p> : report.debts.map((d) => {
-      const settled = BigInt(d.remaining) === BigInt(0); const overdue = debtIsOverdue(d, cutoff);
-      return <article key={d.id} aria-label={d.title} className="space-y-3 rounded-xl border border-stone-200 bg-white p-5"><div className="flex flex-wrap justify-between gap-3"><div className="min-w-0"><h3 className="text-lg font-semibold break-words">{d.title}</h3><p className="text-sm text-stone-500">{d.direction === "payable" ? "Utang kepada" : "Piutang pada"} {d.counterparty} · Dana {people[d.person]}</p></div><span className={overdue ? "text-red-800" : "text-emerald-900"}>{settled ? "Lunas" : overdue ? "Terlambat" : "Berjalan"}</span></div><p className="text-sm">Pokok {rupiah(d.principal)} · Terbayar {rupiah(d.paid)} · <strong>Sisa {rupiah(d.remaining)}</strong></p><div role="progressbar" aria-label={`Pelunasan ${d.title}`} aria-valuenow={percent(d.paid, String(d.principal))} aria-valuemin={0} aria-valuemax={100} className="h-3 overflow-hidden rounded-full bg-stone-100"><div className="h-3 bg-emerald-700" style={{ width: `${percent(d.paid, String(d.principal))}%` }} /></div><p className="text-sm text-stone-500">Mulai {d.start_date} · Jatuh tempo {d.due_date ?? "belum ditentukan"}</p>{d.notes && <p className="text-sm whitespace-pre-wrap break-words">{d.notes}</p>}<details className="rounded-lg border border-stone-200 p-3"><summary className="min-h-11 cursor-pointer py-2 font-medium">Jadwal {d.installment_count} cicilan</summary><p className="my-3 text-xs text-stone-500">Pembayaran paid dialokasikan ke cicilan terlama terlebih dahulu. Posisi sesuai bulan laporan; nominal sudah dibulatkan ke Rupiah utuh.</p><ul className="space-y-3">{debtSchedule(d).map((part, index) => <li key={index} className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 py-3"><div><p className="text-sm font-medium">Cicilan {index + 1} · {part.date}</p><p className="text-sm">{rupiah(part.amount)} · {part.remaining === BigInt(0) ? "Lunas" : part.paid > BigInt(0) ? `Sebagian, sisa ${rupiah(part.remaining)}` : part.date < cutoff ? "Terlambat" : "Belum dibayar"}</p></div>{part.remaining > BigInt(0) && <button disabled={busy} className={button} onClick={() => openEditor({ entity: "debt_payment", debt: d, paymentAmount: String(part.remaining) })}>Catat cicilan {index + 1}</button>}</li>)}</ul></details><details className="rounded-lg border border-stone-200 p-3"><summary className="min-h-11 cursor-pointer py-2 font-medium">Riwayat catatan pembayaran</summary><ul className="space-y-3">{report.payments.filter((p) => p.debt_id === d.id).map((p) => <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 py-3"><div><p className="text-sm">{p.payment_date} · {rupiah(p.amount)} · {statuses[p.status]}</p>{p.notes && <p className="text-xs whitespace-pre-wrap break-words">{p.notes}</p>}</div><button disabled={busy} className={button} onClick={() => openEditor({ entity: "debt_payment", debt: d, item: p })}>Ubah catatan</button></li>)}</ul>{!report.payments.some((p) => p.debt_id === d.id) && <p className="py-3 text-sm text-stone-500">Belum ada catatan pembayaran.</p>}</details><div className="flex flex-wrap gap-2">{!settled && <button disabled={busy} onClick={() => openEditor({ entity: "debt_payment", debt: d })} className={button}>Catat pembayaran</button>}<button disabled={busy} onClick={() => openEditor({ entity: "debt", item: d })} className={button}>Ubah / hapus</button></div></article>;
-    })}</section>}
-    {tab === "categories" && <section aria-labelledby="categories-title" className="space-y-4"><h2 id="categories-title" className="text-xl font-semibold">Kategori transaksi</h2><p className="text-sm text-stone-500">Tambah kategori baru atau ubah namanya. Nama baru berlaku juga pada transaksi historis tanpa mengubah nominal atau saldo.</p><button disabled={busy} className={button} onClick={() => openEditor({ entity: "category" })}>Tambah kategori</button><ul className="grid min-w-0 gap-3 @min-[640px]:grid-cols-2">{report.categories.map((c) => <li key={c.id} className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white p-4"><span className="min-w-0 font-medium break-words">{c.label}{["transfer", "saldo_awal"].includes(c.code) && <span className="mt-1 block text-xs font-normal text-stone-500">Khusus jenis {c.code === "transfer" ? "Transfer Dika–Affi" : "Saldo awal"}; mengubah nama tidak mengubah jenis penggunaannya.</span>}</span><button disabled={busy} className={button} aria-label={`Ubah kategori ${c.label}`} onClick={() => openEditor({ entity: "category", item: c })}>Ubah</button></li>)}</ul></section>}
-    {detailCategory && <CategoryDetailsDialog key={`${month}-${detailCategory}`} month={month} category={detailCategory} label={categoryLabels[detailCategory] ?? detailCategory} report={report} close={() => { restoreFocus.current = true; setDetailCategory(null); }} />}
-    {target && (target.entity === "category" || target.entity === "debt_payment"
-      ? <RecordEditor target={target} date={date} save={save} busy={busy} close={closeEditor} />
-      : <FinanceEditor target={target} categoryOptions={report.categories} date={date} save={save} busy={busy} close={closeEditor} />)}
-  </section>;
+      <p className="mt-2 mb-4 text-sm">
+        {income
+          ? ratio.toLocaleString("id-ID", { maximumFractionDigits: 1 }) + "% teralokasi"
+          : "Income masih nol"}
+      </p>
+      <div
+        className={
+          "flex flex-wrap justify-between gap-x-2 text-sm sm:text-base " +
+          (person ? "text-emerald-800" : "text-emerald-200")
+        }
+      >
+        Income <b>{rupiah(income)}</b>
+      </div>
+      <div
+        className={
+          "mt-2 flex flex-wrap justify-between gap-x-2 text-sm sm:text-base " +
+          (person ? "text-orange-800" : "text-orange-200")
+        }
+      >
+        Spending <b>{rupiah(spending)}</b>
+      </div>
+      {person && (
+        <button className={button + " mt-4 w-full"} onClick={() => edit({ kind: "income", person })}>
+          Edit income {people[person]}
+        </button>
+      )}
+    </article>
+  );
+}
+const persons = Object.keys(people) as Person[];
+export function CashFlowClient({ month, today, report }: { month: string; today: string; report: Report }) {
+  const router = useRouter();
+  const [tab, setTab] = useState("Cash Flow");
+  const [target, edit] = useState<EditorTarget | null>(null);
+  const { save, busy, announcement } = useHouseholdMutation<FinanceCommand>({
+    endpoint: "/api/finance",
+    missing: "Data tidak ditemukan.",
+    invalid: "Periksa nominal, sisa utang, tanggal, nama kategori atau data yang sudah disalin.",
+    saved: "Perubahan disimpan.",
+    deleted: "Catatan dihapus.",
+  });
+  const labels = Object.fromEntries(report.categories.map((c) => [c.code, c.label]));
+  const prev = shiftMonth(month, -1),
+    next = shiftMonth(month, 1);
+  return (
+    <div className="space-y-6 break-words tabular-nums">
+      <h1 className="text-3xl font-bold tracking-tight">Keuangan</h1>
+      <div className="flex flex-wrap gap-1 rounded-xl bg-stone-200/70 p-1 sm:w-fit">
+        {["Cash Flow", "Debt Tracker", "Kategori"].map((name) => (
+          <button
+            key={name}
+            className="min-h-11 grow rounded-lg px-2 text-sm font-semibold aria-pressed:bg-white aria-pressed:shadow-sm sm:px-5"
+            aria-pressed={tab === name}
+            onClick={() => setTab(name)}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+      {tab === "Cash Flow" ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-2xl font-semibold">{monthLabel(month)}</h2>
+            <div className="flex min-w-0 items-center gap-2">
+              {prev && (
+                <Link className={button} href={"/cash-flow?month=" + prev} aria-label="Bulan sebelumnya">
+                  ←
+                </Link>
+              )}
+              <input
+                className={inputClass + " min-w-0"}
+                type="month"
+                aria-label="Pilih bulan"
+                min="0001-01"
+                max="9998-12"
+                value={month}
+                onChange={(e) => {
+                  if (e.target.value && e.target.validity.valid) router.push("/cash-flow?month=" + e.target.value);
+                }}
+              />
+              {next && (
+                <Link className={button} href={"/cash-flow?month=" + next} aria-label="Bulan berikutnya">
+                  →
+                </Link>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 min-[380px]:grid-cols-2 lg:grid-cols-3">
+            <Balance report={report} edit={edit} />
+            {persons.map((person) => (
+              <Balance key={person} person={person} report={report} edit={edit} />
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-bold">Kewajiban bulanan</h2>
+              <p className="text-sm text-stone-600">Setiap draf langsung mengurangi sisa uang bulan ini.</p>
+            </div>
+            <div>
+              <button
+                className={button + " bg-white disabled:cursor-default"}
+                disabled={!report.previous.length || busy}
+                onClick={() => edit({ kind: "copy" })}
+              >
+                Salin dari bulan sebelumnya
+              </button>
+              {!report.previous.length && (
+                <p className="mt-1 text-xs text-stone-600">Tidak ada kewajiban baru untuk disalin.</p>
+              )}
+            </div>
+          </div>
+          <div className="grid items-start gap-5 lg:grid-cols-2">
+            {persons.map((person) => {
+              const items = report.items.filter((row) => row.person === person);
+              return (
+                <section
+                  key={person}
+                  aria-label={"Spending " + people[person]}
+                  className="min-w-0 rounded-2xl border border-stone-200 bg-white p-4 sm:p-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h3 className="text-base font-bold sm:text-lg">Spending {people[person]}</h3>
+                    <button className={primary} onClick={() => edit({ kind: "spending", person })}>
+                      + Tambah spending
+                    </button>
+                  </div>
+                  {!items.length && <p className="my-6 text-sm text-stone-500">Belum ada kewajiban.</p>}
+                  <ol className="my-4 divide-y divide-stone-100">
+                    {items.map((row) => (
+                      <li key={row.id}>
+                        <button
+                          className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg py-4 text-left hover:bg-stone-50"
+                          onClick={() => edit({ kind: "spending", person, row })}
+                        >
+                          <span className="min-w-0">
+                            <b className="block">{row.title}</b>
+                            <span className="text-sm text-stone-600">
+                              {row.transaction_date.slice(-2)} {monthLabel(month).split(" ")[0]} ·{" "}
+                              {labels[row.category]}
+                            </span>
+                            {row.notes && <span className="block text-sm text-stone-500">{row.notes}</span>}
+                          </span>
+                          <span className="font-semibold">
+                            {rupiah(row.amount)} <span className="text-xs font-normal underline">Edit</span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                  <p className="flex flex-wrap justify-between gap-x-2 text-sm sm:text-base border-t border-stone-200 pt-4 font-bold">
+                    Total spending <span>{rupiah(summary(report, person).spending)}</span>
+                  </p>
+                </section>
+              );
+            })}
+          </div>
+          <CategoryPie report={report} />
+        </>
+      ) : tab === "Debt Tracker" ? (
+        <DebtTracker report={report} edit={edit} />
+      ) : (
+        <section>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-xl font-bold">Kategori spending</h2>
+            <button className={primary} onClick={() => edit({ kind: "category" })}>
+              + Tambah kategori
+            </button>
+          </div>
+          <p className="my-4 text-sm">Perubahan nama berlaku untuk semua bulan.</p>
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {report.categories.map((row) => (
+              <li key={row.id}>
+                <button
+                  className={button + " flex w-full items-center justify-between gap-2 bg-white text-left"}
+                  onClick={() => edit({ kind: "category", row })}
+                >
+                  <span className="min-w-0">{row.label}</span>
+                  <span className="underline">Edit</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {target && (
+        <FinanceEditor
+          target={target}
+          today={today}
+          month={month}
+          report={report}
+          busy={busy}
+          save={save}
+          close={() => edit(null)}
+        />
+      )}
+    </div>
+  );
 }

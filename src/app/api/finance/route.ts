@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
     try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
     catch { return json({ error: "JSON tidak valid." }, 400); }
     const parsed = financeCommandSchema.safeParse(body);
-    if (!parsed.success) return json({ error: "Data keuangan tidak valid. Periksa isian Anda." }, 400);
+    if (!parsed.success || parsed.data.entity==="transaction") return json({ error: "Data keuangan tidak valid. Periksa isian Anda." }, 400);
     const { data, error } = await executeFinanceCommand(client, user.id, parsed.data);
     if (error) return json({ error: "Perubahan ditolak. Periksa nominal, sisa utang, tanggal, dan sumber uang." }, 400);
     if (!data) return json({ error: "Data tidak ditemukan." }, 404);

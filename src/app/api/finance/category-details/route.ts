@@ -16,11 +16,11 @@ export async function GET(request: NextRequest) {
     const { month, category, page } = parsed.data;
     // The reporting boundary allows December 9998; its exclusive end is January 9999.
     const end = month.endsWith("-12") ? `${String(Number(month.slice(0, 4)) + 1).padStart(4, "0")}-01` : shiftMonth(month, 1);
-    const { data, count, error } = await client.from("finance_transactions")
-      .select("id,transaction_date,title,person,amount,status,notes", { count: "exact" })
-      .eq("owner_id", user.id).eq("kind", "expense").eq("category", category).in("status", ["paid", "pending"])
+    const { data, count, error } = await client.from("finance_monthly_spending")
+      .select("id,transaction_date,title,person,amount,notes", { count: "exact" })
+      .eq("owner_id", user.id).eq("category", category)
       .gte("transaction_date", `${month}-01`).lt("transaction_date", `${end}-01`)
-      .order("transaction_date", { ascending: false }).order("created_at", { ascending: false }).order("id")
+      .order("transaction_date", { ascending: false }).order("id")
       .range((page - 1) * 50, page * 50 - 1);
     if (error) return json({ error: "Rincian belum dapat dimuat. Coba lagi." }, 503);
     return json({ transactions: data ?? [], total: count ?? 0 });
