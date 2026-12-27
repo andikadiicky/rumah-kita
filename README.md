@@ -53,7 +53,7 @@ JWT, cookie, PostgREST, atau konfigurasi Supabase yang sebenarnya.
    transaksi. Jika sudah berhasil, jangan dijalankan ulang; perubahan berikutnya
    harus berupa migrasi baru. Sintaks `ON DELETE SET NULL (recipe_id)` membutuhkan
    PostgreSQL 15+ seperti proyek Supabase modern.
-   Lanjutkan dengan migrasi 003, 004 dan 005 sesuai bagian Cash Flow di bawah.
+   Lanjutkan dengan migrasi 003 sampai 006 sesuai bagian Cash Flow di bawah.
 4. Di **Authentication → Sign In / Providers → User Signups**, matikan
    **Allow new users to sign up**. Matikan anonymous sign-ins juga. Pada bagian
    provider, aktifkan **Email** untuk login email/password. Tidak ada UI signup.
@@ -260,7 +260,7 @@ git ls-files -- .env.local
 
 Perintah terakhir harus tidak mengeluarkan nama file. `.env.example` hanya
 berisi dua nama variabel dengan nilai kosong. Pastikan file berikut masuk commit:
-`package.json`, `package-lock.json`, seluruh `src/`, seluruh migrasi SQL (termasuk `003_cash_flow.sql`, `004_finance_categories_and_tracker.sql` dan `005_monthly_finance.sql`),
+`package.json`, `package-lock.json`, seluruh `src/`, seluruh migrasi SQL (termasuk `003_cash_flow.sql`, `004_finance_categories_and_tracker.sql`, `005_monthly_finance.sql` dan `006_cash_flow_carry_over.sql`),
 `.env.example`, `.gitignore`, konfigurasi Next.js/TypeScript/ESLint/PostCSS,
 dan README. `.env.local`, file `.env` lain, `.vercel/`, private key, serta file
 credential JSON lokal diabaikan. Jangan memakai `git add -f` untuk file rahasia.
@@ -300,7 +300,7 @@ jangan mengimpor `main` lama yang hanya berisi scaffold.
 
 ### 2. Siapkan database Production
 
-Di proyek Supabase **Production**, jalankan migrasi `001`–`005` melalui **SQL Editor**
+Di proyek Supabase **Production**, jalankan migrasi `001`–`006` melalui **SQL Editor**
 sesuai urutan pada bagian Menyiapkan Supabase Free di atas, hanya jika belum
 pernah berhasil diterapkan. Vercel tidak menjalankan migrasi SQL ini otomatis.
 Aktifkan provider Email, nonaktifkan signup publik dan anonymous sign-ins,
@@ -379,7 +379,7 @@ perlu dikonfigurasi jika menambah OAuth, magic link, atau pemulihan password.
 Preview yang membutuhkan login dan data harus diarahkan ke proyek Supabase
 **development/preview** terpisah, bukan database Production:
 
-1. Buat proyek Supabase kedua. Terapkan seluruh migrasi (`001`–`005`) di proyek tersebut dan
+1. Buat proyek Supabase kedua. Terapkan seluruh migrasi (`001`–`006`) di proyek tersebut dan
    buat akun pengujian sendiri; akun dan UUID pengguna tidak otomatis disalin
    dari Production. Nonaktifkan signup publik juga.
 2. Di **Vercel Project → Settings → Environment Variables**, tambahkan nama
@@ -464,12 +464,13 @@ di atas, bukan hasil yang sudah diverifikasi live.
 ### Migrasi Supabase
 
 Untuk proyek baru jalankan semua berkas di `supabase/migrations` dari 001 sampai
-005 secara berurutan. Jika sudah sampai 004, cadangkan database dan jalankan
-hanya `005_monthly_finance.sql` satu kali di SQL Editor. Uji dahulu di proyek
+006 secara berurutan. Jika sudah sampai 005, cadangkan database dan jalankan
+hanya `006_cash_flow_carry_over.sql` satu kali di SQL Editor. Jika masih di 004,
+jalankan 005 terlebih dahulu. Uji dahulu di proyek
 pengembangan. Hentikan input pada aplikasi lama selama migrasi dan deploy versi
 baru setelah transaksi SQL berhasil agar catatan tidak terpisah di dua versi.
 
-Migrasi mengarsipkan ledger lama di `finance_transactions` dan mempertahankan
+Migrasi 005 mengarsipkan ledger lama di `finance_transactions` dan mempertahankan
 tabel kategori, utang, dan pembayaran. Pemasukan paid dijumlahkan per orang
 dan bulan di `finance_monthly_income`. Pengeluaran paid dan pending menjadi
 kewajiban di `finance_monthly_spending`. Saldo awal, transfer, pembatalan,
@@ -480,7 +481,7 @@ dan pemasukan pending hanya ada di arsip. Tidak ada sinkronisasi lanjutan.
 Buka `/cash-flow?month=YYYY-MM`. Bulan awal mengikuti Asia/Jakarta. Masukkan
 income Dika dan Affinia melalui kartu masing-masing. Setiap kewajiban yang
 disimpan langsung mengurangi sisa dan muncul di grafik. Sisa negatif berarti
-defisit. Setiap bulan berdiri sendiri. Klik baris untuk mengedit atau menghapus.
+defisit. Klik baris untuk mengedit atau menghapus.
 Tambah dan ubah nama kategori di tab Kategori. Perubahan nama berlaku untuk
 seluruh bulan. Pilih filter dan buka baris legenda untuk melihat rincian grafik.
 
@@ -488,6 +489,22 @@ Gunakan **Salin dari bulan sebelumnya** untuk memilih dan mengedit kewajiban
 sebelum disimpan. Tanggal yang melewati akhir bulan dipindahkan ke hari terakhir.
 Item yang sudah disalin tidak ditawarkan lagi selama salinannya masih ada.
 Income dan pembayaran utang diisi terpisah.
+
+### Carry Over
+
+Carry Over aktif secara default untuk setiap bulan. Saldo tiap orang dihitung
+dari seluruh income dikurangi spending sebelum bulan terpilih, mulai dari bulan
+terakhir yang Carry Over-nya dimatikan. Saldo negatif ikut terbawa. Bulan
+kosong tetap meneruskan saldo. Sisa gabungan adalah jumlah sisa Dika dan Affinia.
+Persentase alokasi memakai dana tersedia (saldo awal ditambah income bulan ini).
+Grafik kategori hanya memuat spending bulan terpilih.
+
+Matikan sakelar pada bulan yang ingin dimulai dari nol. Pilihan ini berlaku untuk
+keduanya dan tersimpan per akun dan bulan di `finance_month_settings`. Contohnya,
+jika Januari dimulai dari nol, Februari hanya meneruskan sisa Januari. Aktifkan
+lagi pada Januari untuk menyambung saldo dengan Desember. Perubahan catatan lama
+dihitung ulang saat laporan dimuat tanpa perlu menyalin transaksi. Jika sebelumnya
+sisa uang dimasukkan manual ke income, sesuaikan income agar tidak dihitung dua kali.
 
 ### Debt Tracker
 

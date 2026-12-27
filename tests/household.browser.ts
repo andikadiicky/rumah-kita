@@ -47,7 +47,7 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
         const result = await db.query<{report: unknown}>("select public.monthly_finance_report($1) as report", [body.p_month]);
         return send(200, result.rows[0].report);
       }
-      if (["/rest/v1/finance_monthly_income","/rest/v1/finance_monthly_spending", "/rest/v1/finance_debts", "/rest/v1/finance_categories", "/rest/v1/finance_debt_payments"].includes(url.pathname)) {
+      if (["/rest/v1/finance_month_settings","/rest/v1/finance_monthly_income","/rest/v1/finance_monthly_spending", "/rest/v1/finance_debts", "/rest/v1/finance_categories", "/rest/v1/finance_debt_payments"].includes(url.pathname)) {
         const table = url.pathname.split("/").at(-1)!;
         if (request.method === "GET") {
           assert.equal(url.searchParams.get("owner_id"), `eq.${owner}`);
@@ -73,13 +73,15 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
         } else {
           const rows = Array.isArray(body) ? body : [body];
           const fields = Object.keys(rows[0]);
-          const allowed = new Set(["month","copied_from","owner_id","transaction_date","title","kind","person","destination","category","amount","status","debt_id","notes","direction","counterparty","principal","start_date","due_date","installment_count","first_payment_date","payment_date","label"]);
+          const allowed = new Set(["carry_over","month","copied_from","owner_id","transaction_date","title","kind","person","destination","category","amount","status","debt_id","notes","direction","counterparty","principal","start_date","due_date","installment_count","first_payment_date","payment_date","label"]);
           assert.ok(fields.every((field) => allowed.has(field)));
           const values = fields.map((field) => body[field]);
           if (request.method === "POST") {
             for(const row of rows) assert.equal(row.owner_id,owner);
             const placeholders=rows.map((_:unknown,n:number)=>"("+fields.map((_,i)=>"$"+(n*fields.length+i+1)).join(",")+")");
-            const conflict=table==="finance_monthly_income"?"on conflict(owner_id,month,person) do update set amount=excluded.amount":"";
+            const conflict=table==="finance_month_settings"
+              ? "on conflict(owner_id,month) do update set carry_over=excluded.carry_over"
+              : table==="finance_monthly_income"?"on conflict(owner_id,month,person) do update set amount=excluded.amount":"";
             result=await db.query(`insert into public.${table}(${fields.join(",")}) values ${placeholders.join(",")} ${conflict} returning *`,rows.flatMap((row:Record<string,unknown>)=>fields.map(k=>row[k])));
           } else {
             assert.equal(url.searchParams.get("owner_id"), `eq.${owner}`);
@@ -191,7 +193,7 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
       grant usage on schema auth,public to authenticated;
       grant execute on function auth.uid() to authenticated;
       insert into auth.users values ('${owner}'),('${other}');`);
-    for (const file of ["001_initial.sql", "002_household_backend.sql", "003_cash_flow.sql", "004_finance_categories_and_tracker.sql","005_monthly_finance.sql"]) {
+    for (const file of ["001_initial.sql", "002_household_backend.sql", "003_cash_flow.sql", "004_finance_categories_and_tracker.sql","005_monthly_finance.sql","006_cash_flow_carry_over.sql"]) {
       await db.exec(await readFile(join(process.cwd(), "supabase/migrations", file), "utf8"));
     }
     await db.exec(`insert into public.essentials(owner_id,name,status) values
@@ -626,7 +628,17 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
     await expect(monthlyEditor.getByLabel("Tanggal")).toHaveValue("2027-01-31");
     await monthlyEditor.getByLabel("Nominal (Rp)").fill("1200000");
     await submitEditor("Salin (1)");
+    await expect(combined).toContainText(rupiah(7300000));
+    await expect(combined.getByText("Saldo bulan lalu")).toContainText(rupiah(8500000));
+    const carry = page.getByRole("switch", { name: "Carry Over" });
+    await expect(carry).toBeChecked();
+    await carry.click();
     await expect(combined).toContainText(rupiah(-1200000));
+    await page.reload();
+    await expect(carry).not.toBeChecked();
+    await expect(combined).toContainText(rupiah(-1200000));
+    await carry.click();
+    await expect(combined).toContainText(rupiah(7300000));
     await expect(page.getByRole("button",{name:"Salin dari bulan sebelumnya"})).toBeDisabled();
     await page.setViewportSize({width:768,height:1024});
     await tap("Debt Tracker");
@@ -648,7 +660,7 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
     await page.getByRole("main").focus();
     await auditControls();
     await tap("Cash Flow");
-    await expect(combined).toContainText(rupiah(-1200000));
+    await expect(combined).toContainText(rupiah(7300000));
     await dika.getByRole("button",{name:/Bulanan Ibu/}).click();
     await monthlyEditor.getByRole("button",{name:"Hapus",exact:true}).click();
     await submitEditor("Ya, hapus");

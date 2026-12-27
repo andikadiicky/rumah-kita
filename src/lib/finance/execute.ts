@@ -2,6 +2,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FinanceCommand } from "./model";
 
 export async function executeFinanceCommand(client: SupabaseClient, ownerId: string, command: FinanceCommand) {
+  if (command.entity === "month_settings")
+    return client
+      .from("finance_month_settings")
+      .upsert({ ...command.data, owner_id: ownerId }, { onConflict: "owner_id,month" })
+      .select()
+      .single();
   if (command.entity === "income")
     return client
       .from("finance_monthly_income")

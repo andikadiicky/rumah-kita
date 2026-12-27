@@ -59,6 +59,10 @@ const spendingFields = {
  notes:z.string().trim().max(2000)
 };
 export const financeCommandSchema = z.union([
+  z.strictObject({
+    entity: z.literal("month_settings"), action: z.literal("save"),
+    data: z.strictObject({ month: date.refine(d => d.endsWith("-01")), carry_over: z.boolean() }),
+  }),
  z.strictObject({entity:z.literal("income"), action:z.literal("save"),data:z.strictObject({person,month:date.refine(d=>d.endsWith("-01")),amount:z.number().int().nonnegative()})}),
  z.strictObject({entity:z.literal("spending"), action:z.literal("save"),data:z.strictObject({...spendingFields,id:id.optional()})}),
  z.strictObject({entity:z.literal("spending"), action:z.literal("delete"),data:z.strictObject({id})}),
