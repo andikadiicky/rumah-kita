@@ -67,9 +67,11 @@ function Balance({ person, report, edit }: { person?: Person; report: Report; ed
     </article>
   );
 }
+const spendingLimit = 5;
 const persons = Object.keys(people) as Person[];
 export function CashFlowClient({ month, today, report }: { month: string; today: string; report: Report }) {
   const router = useRouter();
+  const [expanded, setExpanded] = useState<Record<Person, boolean>>({ dika: false, affi: false });
   const [tab, setTab] = useState("Cash Flow");
   const [target, edit] = useState<EditorTarget | null>(null);
   const { save, busy, announcement } = useHouseholdMutation<FinanceCommand>({
@@ -155,6 +157,7 @@ export function CashFlowClient({ month, today, report }: { month: string; today:
           <div className="grid items-start gap-5 lg:grid-cols-2">
             {persons.map((person) => {
               const items = report.items.filter((row) => row.person === person);
+              const visible = expanded[person] ? items : items.slice(0, spendingLimit);
               return (
                 <section
                   key={person}
@@ -168,8 +171,8 @@ export function CashFlowClient({ month, today, report }: { month: string; today:
                     </button>
                   </div>
                   {!items.length && <p className="my-6 text-sm text-stone-500">Belum ada kewajiban.</p>}
-                  <ol className="my-4 divide-y divide-stone-100">
-                    {items.map((row) => (
+                  <ol id={`spending-${person}`} className="my-4 divide-y divide-stone-100">
+                    {visible.map((row) => (
                       <li key={row.id}>
                         <button
                           className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg py-4 text-left hover:bg-stone-50"
@@ -190,6 +193,17 @@ export function CashFlowClient({ month, today, report }: { month: string; today:
                       </li>
                     ))}
                   </ol>
+                  {items.length > spendingLimit && (
+                    <button
+                      type="button"
+                      className={button + " mb-4 w-full"}
+                      aria-controls={`spending-${person}`}
+                      aria-expanded={expanded[person]}
+                      onClick={() => setExpanded((prev) => ({ ...prev, [person]: !prev[person] }))}
+                    >
+                      {expanded[person] ? "See Less" : "See More"}
+                    </button>
+                  )}
                   <p className="flex flex-wrap justify-between gap-x-2 text-sm sm:text-base border-t border-stone-200 pt-4 font-bold">
                     Total spending <span>{rupiah(summary(report, person).spending)}</span>
                   </p>

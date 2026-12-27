@@ -658,6 +658,27 @@ test("household UI: essentials, recipes, meal planning, calendar navigation, das
     await expect(combined).toContainText(rupiah(8500000));
     await auditControls();
     await page.screenshot({path:"/tmp/rumah-kita-cash-flow-1280.png",fullPage:true});
+    // Long lists expand independently without changing the full monthly totals.
+    const affinia = page.getByRole("region", { name: "Spending Affinia" });
+    await expect(dika.getByRole("button", { name: "See More" })).toHaveCount(0);
+    await db.query(`insert into finance_monthly_spending(owner_id,transaction_date,person,title,category,amount)
+      select $1,date '2026-12-01' + n,person,'Tagihan ' || n,'wifi',10000
+      from generate_series(1,6) n cross join (values ('dika'),('affi')) p(person)`, [owner]);
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.reload();
+    await expect(combined).toContainText(rupiah(8380000));
+    const rows = (region: typeof dika) => region.getByRole("listitem");
+    await expect(rows(dika)).toHaveCount(5);
+    await expect(rows(affinia)).toHaveCount(5);
+    await dika.getByRole("button", { name: "See More" }).click();
+    await expect(rows(dika)).toHaveCount(7);
+    await expect(rows(affinia)).toHaveCount(5);
+    await affinia.getByRole("button", { name: "See More" }).click();
+    await expect(rows(affinia)).toHaveCount(6);
+    await dika.getByRole("button", { name: "See Less" }).click();
+    await expect(rows(dika)).toHaveCount(5);
+    await expect(rows(affinia)).toHaveCount(6);
+    await expect(combined).toContainText(rupiah(8380000));
     assert.deepEqual(runtimeErrors, [], "Browser runtime and hydration errors");
   } finally {
     await browser?.close();
